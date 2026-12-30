@@ -488,6 +488,7 @@
   .g-card { cursor: zoom-in; }
   .lightbox {
     position: fixed;
+    touch-action: none;
     inset: 0;
     z-index: 200;
     display: flex;
@@ -1058,7 +1059,8 @@
     var MIN_SCALE = 1, MAX_SCALE = 6, CLICK_SCALE = 2.8, STEP = 0.7;
     var scale = 1, panX = 0, panY = 0;
     var dragging = false, dragStartX = 0, dragStartY = 0, panStartX = 0, panStartY = 0;
-    var pointerMoved = false;
+    var pointerMoved = false, lastPointerType = 'mouse';
+    var activePointers = new Map(), pinch = null, swipe = null, lastTap = null;
 
     function buildSet(card) {
       var groupId = card.getAttribute('data-lb-group');
@@ -1155,6 +1157,10 @@
 
     function closeLightbox() {
       lightbox.classList.remove('open');
+      activePointers.clear();
+      pinch = swipe = lastTap = null;
+      dragging = false;
+      lbImgwrap.classList.remove('dragging');
       lightbox.setAttribute('aria-hidden', 'true');
       document.body.style.overflow = '';
       lbVideo.pause();
@@ -1191,12 +1197,13 @@
     lbZoomOut.addEventListener('click', function() { setZoom(scale - STEP); });
 
     lightbox.addEventListener('click', function(e) {
-      if (e.target === lightbox) closeLightbox();
+      if (e.target === lightbox && !pointerMoved) closeLightbox();
     });
 
-    // click media to toggle zoom in/out (only if it wasn't a drag)
+    // mouse: click media to toggle zoom in/out (only if it wasn't a drag); touch uses double tap below
     function toggleZoomClick(e) {
       e.stopPropagation();
+      if (lastPointerType !== 'mouse') return;
       if (pointerMoved) { pointerMoved = false; return; }
       if (scale > 1.001) {
         resetZoom();
@@ -1204,8 +1211,8 @@
         setZoom(CLICK_SCALE);
       }
     }
-    lbImg.addEventListener('click', toggleZoomClick);
-    lbVideo.addEventListener('click', toggleZoomClick);
+    // listen on the wrapper: pointer capture below sends the click there, not to the media
+    lbImgwrap.addEventListener('click', toggleZoomClick);
 
     // wheel to zoom, centered (desktop mouse)
     lbImgwrap.addEventListener('wheel', function(e) {
@@ -1214,78 +1221,136 @@
       setZoom(scale + delta);
     }, { passive: false });
 
-    // drag to pan (single pointer) + pinch to zoom (two pointers / phone)
-    var activePointers = new Map();
-    var pinch = null;
+    // Gestures. Mouse: drag to pan, on the photo only. Touch, anywhere in the viewer:
+    // two fingers to zoom, double tap to zoom in/out, one finger to pan (zoomed) or swipe (not zoomed)
+    var SWIPE_MIN = 40, TAP_SLOP = 10, DOUBLE_TAP_MS = 350, DOUBLE_TAP_DIST = 40;
 
     function midpoint(pts) {
       return { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
     }
 
-    lbImgwrap.addEventListener('pointerdown', function(e) {
+    // position relative to the centre of the photo frame
+    function fromCenter(pt) {
+      var r = lbImgwrap.getBoundingClientRect();
+      return { x: pt.x - r.left - r.width / 2, y: pt.y - r.top - r.height / 2 };
+    }
+
+    function startPan(pt) {
+      dragging = true;
+      dragStartX = pt.x; dragStartY = pt.y;
+      panStartX = panX; panStartY = panY;
+      lbImgwrap.classList.add('dragging');
+    }
+
+    function doubleTap(pt) {
+      if (scale > 1.001) { resetZoom(); return; }
+      var p = fromCenter(pt);
+      scale = CLICK_SCALE;
+      panX = p.x * (1 - scale);
+      panY = p.y * (1 - scale);
+      applyTransform();
+    }
+
+    lightbox.addEventListener('pointerdown', function(e) {
+      if (activePointers.size === 0) pointerMoved = false;
+      lastPointerType = e.pointerType;
+      if (e.target.closest('button')) return;
+      var isMouse = e.pointerType === 'mouse';
+      if (isMouse && (e.button !== 0 || !lbImgwrap.contains(e.target))) return;
+      if (activePointers.size >= 2) return;
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      lbImgwrap.setPointerCapture(e.pointerId);
+      if (isMouse) lbImgwrap.setPointerCapture(e.pointerId);
 
       if (activePointers.size === 2) {
         dragging = false;
-        lbImgwrap.classList.remove('dragging');
-        var pts = Array.from(activePointers.values());
-        var dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
-        pinch = {
-          startDist: Math.hypot(dx, dy) || 1,
-          startScale: scale,
-          startPanX: panX,
-          startPanY: panY,
-          startMid: midpoint(pts)
-        };
-      } else if (activePointers.size === 1) {
-        pinch = null;
-        if (scale <= 1.001) return;
-        dragging = true;
-        pointerMoved = false;
-        dragStartX = e.clientX; dragStartY = e.clientY;
-        panStartX = panX; panStartY = panY;
+        swipe = null;
+        lastTap = null;
+        pointerMoved = true;
         lbImgwrap.classList.add('dragging');
+        var pts = Array.from(activePointers.values());
+        var mid = fromCenter(midpoint(pts));
+        pinch = {
+          startDist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1,
+          startScale: scale,
+          // the point of the photo between the fingers, which stays between them
+          photoX: (mid.x - panX) / scale,
+          photoY: (mid.y - panY) / scale
+        };
+      } else if (scale > 1.001) {
+        startPan({ x: e.clientX, y: e.clientY });
       }
+      if (activePointers.size === 1) swipe = { startX: e.clientX, startY: e.clientY };
     });
 
-    lbImgwrap.addEventListener('pointermove', function(e) {
+    lightbox.addEventListener('pointermove', function(e) {
       if (!activePointers.has(e.pointerId)) return;
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-      if (activePointers.size === 2 && pinch) {
+      if (pinch) {
         var pts = Array.from(activePointers.values());
-        var dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
-        var dist = Math.hypot(dx, dy) || 1;
-        var newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, pinch.startScale * (dist / pinch.startDist)));
-        var mid = midpoint(pts);
-        scale = newScale;
-        panX = pinch.startPanX + (mid.x - pinch.startMid.x);
-        panY = pinch.startPanY + (mid.y - pinch.startMid.y);
+        var dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+        var mid = fromCenter(midpoint(pts));
+        scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, pinch.startScale * (dist / pinch.startDist)));
+        panX = mid.x - pinch.photoX * scale;
+        panY = mid.y - pinch.photoY * scale;
         applyTransform();
         return;
       }
 
-      if (dragging && activePointers.size === 1) {
-        var dx2 = e.clientX - dragStartX, dy2 = e.clientY - dragStartY;
-        if (Math.abs(dx2) > 3 || Math.abs(dy2) > 3) pointerMoved = true;
-        panX = panStartX + dx2;
-        panY = panStartY + dy2;
+      var slop = e.pointerType === 'mouse' && dragging ? 3 : TAP_SLOP;
+      if (swipe && Math.hypot(e.clientX - swipe.startX, e.clientY - swipe.startY) > slop) pointerMoved = true;
+
+      if (dragging) {
+        panX = panStartX + e.clientX - dragStartX;
+        panY = panStartY + e.clientY - dragStartY;
         applyTransform();
       }
     });
 
-    function endDrag(e) {
-      activePointers.delete(e.pointerId);
-      try { lbImgwrap.releasePointerCapture(e.pointerId); } catch (err) {}
-      if (activePointers.size < 2) pinch = null;
-      if (activePointers.size === 0) {
-        dragging = false;
+    function endPointer(e) {
+      if (!activePointers.delete(e.pointerId)) return;
+
+      if (pinch) {
+        pinch = null;
         lbImgwrap.classList.remove('dragging');
+        if (scale < 1.05) resetZoom();
+        // the finger that is still down carries on moving the photo
+        else activePointers.forEach(startPan);
+        return;
+      }
+
+      var start = swipe, wasZoomed = dragging;
+      swipe = null;
+      dragging = false;
+      lbImgwrap.classList.remove('dragging');
+      if (!start || e.type !== 'pointerup' || e.pointerType === 'mouse') return;
+
+      if (!pointerMoved) {
+        var tap = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+        if (!lbImgwrap.contains(e.target)) { lastTap = null; return; }
+        if (lastTap && tap.t - lastTap.t < DOUBLE_TAP_MS && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < DOUBLE_TAP_DIST) {
+          lastTap = null;
+          doubleTap(tap);
+        } else {
+          lastTap = tap;
+        }
+        return;
+      }
+
+      lastTap = null;
+      var dx = e.clientX - start.startX, dy = e.clientY - start.startY;
+      if (!wasZoomed && currentSet.length > 1 && Math.abs(dx) >= SWIPE_MIN && Math.abs(dx) > Math.abs(dy) * 1.5) {
+        if (dx < 0) showNext(); else showPrev();
       }
     }
-    lbImgwrap.addEventListener('pointerup', endDrag);
-    lbImgwrap.addEventListener('pointercancel', endDrag);
+    lightbox.addEventListener('pointerup', endPointer);
+    lightbox.addEventListener('pointercancel', endPointer);
+    // keep a fast swipe from becoming a browser fling, which swallows the next tap
+    lightbox.addEventListener('touchmove', function(e) {
+      if (pointerMoved && e.cancelable) e.preventDefault();
+    }, { passive: false });
+    // iPhone: zoom the photo, not the whole page
+    lightbox.addEventListener('gesturestart', function(e) { e.preventDefault(); });
 
     document.addEventListener('keydown', function(e) {
       if (!lightbox.classList.contains('open')) return;
