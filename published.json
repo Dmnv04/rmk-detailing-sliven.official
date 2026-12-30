@@ -1,0 +1,22 @@
+{
+  "published": [
+    {
+      "driveId": "1ohQb5C9-BL79xPQ7h8qaXifqxPARvisT",
+      "driveName": "След.JPG",
+      "driveFolder": "3 Farove",
+      "section": "Полиране на фарове",
+      "car": "Volkswagen Golf 5",
+      "file": "images/farove/vw-golf-5-sled.jpg",
+      "added": "2026-12-30"
+    },
+    {
+      "driveId": "14OXFRxjfw9tgvZykDkTRSrGDzaGtTLHj",
+      "driveName": "Преди.JPEG",
+      "driveFolder": "3 Farove",
+      "section": "Полиране на фарове",
+      "car": "Volkswagen Golf 5",
+      "file": "images/farove/vw-golf-5-predi.jpg",
+      "added": "2026-12-30"
+    }
+  ]
+}
