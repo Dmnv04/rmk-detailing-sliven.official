@@ -1196,8 +1196,8 @@
         setZoom(CLICK_SCALE);
       }
     }
-    lbImg.addEventListener('click', toggleZoomClick);
-    lbVideo.addEventListener('click', toggleZoomClick);
+    // listen on the wrapper: pointer capture below sends the click there, not to the media
+    lbImgwrap.addEventListener('click', toggleZoomClick);
 
     // wheel to zoom, centered (desktop mouse)
     lbImgwrap.addEventListener('wheel', function(e) {
@@ -1207,8 +1207,11 @@
     }, { passive: false });
 
     // drag to pan (single pointer) + pinch to zoom (two pointers / phone)
+    // + swipe to change slide (one finger, not zoomed)
     var activePointers = new Map();
     var pinch = null;
+    var swipe = null;
+    var SWIPE_MIN = 40, TAP_SLOP = 10;
 
     function midpoint(pts) {
       return { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
@@ -1220,6 +1223,8 @@
 
       if (activePointers.size === 2) {
         dragging = false;
+        swipe = null;
+        pointerMoved = true;
         lbImgwrap.classList.remove('dragging');
         var pts = Array.from(activePointers.values());
         var dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
@@ -1232,9 +1237,12 @@
         };
       } else if (activePointers.size === 1) {
         pinch = null;
-        if (scale <= 1.001) return;
-        dragging = true;
         pointerMoved = false;
+        if (scale <= 1.001) {
+          swipe = { startX: e.clientX, startY: e.clientY, touch: e.pointerType !== 'mouse' };
+          return;
+        }
+        dragging = true;
         dragStartX = e.clientX; dragStartY = e.clientY;
         panStartX = panX; panStartY = panY;
         lbImgwrap.classList.add('dragging');
@@ -1258,6 +1266,8 @@
         return;
       }
 
+      if (swipe && Math.hypot(e.clientX - swipe.startX, e.clientY - swipe.startY) > TAP_SLOP) pointerMoved = true;
+
       if (dragging && activePointers.size === 1) {
         var dx2 = e.clientX - dragStartX, dy2 = e.clientY - dragStartY;
         if (Math.abs(dx2) > 3 || Math.abs(dy2) > 3) pointerMoved = true;
@@ -1271,6 +1281,13 @@
       activePointers.delete(e.pointerId);
       try { lbImgwrap.releasePointerCapture(e.pointerId); } catch (err) {}
       if (activePointers.size < 2) pinch = null;
+      if (swipe) {
+        var dx = e.clientX - swipe.startX, dy = e.clientY - swipe.startY;
+        var isSwipe = e.type === 'pointerup' && swipe.touch && currentSet.length > 1 &&
+          Math.abs(dx) >= SWIPE_MIN && Math.abs(dx) > Math.abs(dy) * 1.5;
+        swipe = null;
+        if (isSwipe) { if (dx < 0) showNext(); else showPrev(); }
+      }
       if (activePointers.size === 0) {
         dragging = false;
         lbImgwrap.classList.remove('dragging');
@@ -1278,6 +1295,10 @@
     }
     lbImgwrap.addEventListener('pointerup', endDrag);
     lbImgwrap.addEventListener('pointercancel', endDrag);
+    // keep a fast swipe from becoming a browser fling, which swallows the next tap
+    lbImgwrap.addEventListener('touchmove', function(e) {
+      if (pointerMoved && e.cancelable) e.preventDefault();
+    }, { passive: false });
 
     document.addEventListener('keydown', function(e) {
       if (!lightbox.classList.contains('open')) return;
